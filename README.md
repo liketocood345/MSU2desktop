@@ -25,18 +25,25 @@ Windows 工具：把桌面缩略图实时推送到 **MSU2_MINI** USB 串口 LCD�
 
 `config.json` 示例字段：`autostart`、`show_console`、`idle_blank_seconds`（默认 300；`0` 关闭自动息屏）。
 
+可选待机字段：
+
+- `standby_games`：待机轮播的游戏列表，取值 `pong`、`crossing`、`racing`、`blocks`、`tank`（默认全部）
+- `standby_game_seconds`：每款游戏演示时长，默认 45 秒
+
 ## 功能概要
 
 - 桌面捕获 → RLE → 串口推屏（高帧率）
 - 多机横向拼屏、断线重连
 - 鼠标反色十字线
 - 无真面板时维护虚拟桌面（Amyuni）；避免与远程软虚拟屏叠成双屏
-- 防烧屏：鼠标静止约 5 分钟后自动进入弹球待机（仅球 + 上下两横杠亮）
+- 防烧屏：鼠标静止约 5 分钟后自动进入待机，轮播 5 款 AI 自动演示的经典掌机风格小游戏：弹球、过马路、赛车、方块、坦克大战（黑底、画面持续运动）
+
+![待机游戏预览](docs/standby_preview.gif)
 
 ## 说明
 
 - MSU2 是串口 LCD，不是 Windows 第二块显示器。
-- 本仓库仅发布 README 与 EXE。
+- 本仓库发布 README、EXE、设计文档（`docs/`）与待机游戏模块源码（`src/pong_standby.py`）。
 
 ## License
 
