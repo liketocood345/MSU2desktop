@@ -50,9 +50,11 @@ def test_order(views):
     views.pid[0] = 0; views.opt["zoom_idle_seconds"] = 0; assert f() == "desktop"
 
 
-def test_two_screens_make_longer_lines(views):
+def test_two_screens_make_more_lines(views):
     views.pid[0] = 7; views.rows = [("w" * 64, False)]
-    out = views.frame(None, 2); assert out[1:] == (320, 80) and len(out[0]) == 320 * 80 * 2 and len(views._shown[0][0]) == 1
+    out = views.frame(None, 2); assert out[1:] == (320, 80) and len(out[0]) == 320 * 80 * 2 and len(views._shown[0][0]) == 2
+    views.rows = [(f"line {i}", False) for i in range(40)]
+    out = views.frame(None, 2); assert views._shown[0][0] == tuple(f"line {i}" for i in range(24, 40))          # 每块 8 行
 
 
 def test_zoom_grabs_a_region_and_restores():

@@ -109,11 +109,19 @@ def _load_fonts() -> tuple:
     return _fonts
 
 
+def stack_to_row(buf, n: int, w: int, h: int) -> bytes:
+    """n screens stacked top to bottom -> side by side, the layout the push loop cuts tiles from (VM-7)."""
+    if n == 1:
+        return bytes(buf)
+    row, view = w * 2, memoryview(buf)
+    return b"".join(view[(i * h + y) * row:][:row] for y in range(h) for i in range(n))
+
+
 def draw_text(lines: List[str], w: int, h: int) -> Image.Image:
     img = Image.new("RGB", (w, h), BG)
     d = ImageDraw.Draw(img)
     narrow, wide = _load_fonts()
-    for r, line in enumerate(lines[:ROWS]):
+    for r, line in enumerate(lines[:h // CELL_H]):
         x, base = 0, r * CELL_H + 8                    # fixed cells keep console tables aligned
         for ch in line:
             n = char_cells(ch)
@@ -130,6 +138,17 @@ def zoom_box(cursor: Tuple[int, int], size: Tuple[int, int], want: Tuple[int, in
     x = min(max(0, cursor[0] - w // 2), size[0] - w)
     y = min(max(0, cursor[1] - h // 2), size[1] - h)
     return x, y, x + w, y + h
+
+
+def cover(size: Tuple[int, int], w: int, h: int) -> Tuple[int, int]:
+    """Largest part of the desktop with the shape of the canvas."""
+    return (size[0], max(1, size[0] * h // w)) if size[0] * h <= size[1] * w else (max(1, size[1] * w // h), size[1])
+
+
+def follow(old: int, cur: int, view: int, full: int) -> int:
+    """Start of the visible stretch; it moves only when the mouse nears its edge."""
+    edge = view // 6
+    return max(0, min(max(min(old, cur - edge), cur + edge - view), full - view))
 
 
 class Still:
@@ -312,27 +331,50 @@ class Views:
         self.cap, self.original, self.opt = cap, original, opt
         self.still, self.console = Still(), ConsoleText()
         self._shown: tuple = (None, b"")
+        self._at: Optional[Tuple[int, int]] = None         # VM-7: top left of the visible part
 
     def frame(self, capturer, device_count: int):
         n = max(1, device_count)
-        w, h = n * self.cap.SCREEN_W, self.cap.SCREEN_H
+        w, h = self.cap.SCREEN_W, self.cap.SCREEN_H * n    # one column (VM-7)
         cursor = self.cap.get_cursor_pos()
         rested = self.still.rested(cursor, time.monotonic())
         if self.opt["show_console_text"]:
             pid = foreground_console()
             rows = self.console.get(pid) if pid else None
             if rows is not None:
-                key = (tuple(last_lines(rows, w // CELL_W)), w)
+                key = (tuple(last_lines(rows, w // CELL_W, ROWS * n)), n)
                 if key != self._shown[0]:
-                    self._shown = key, bytes(self.cap._pil_to_rgb565_bytes(draw_text(list(key[0]), w, h)))
+                    self._shown = key, self._row(self.cap._pil_to_rgb565_bytes(draw_text(list(key[0]), w, h)), n)
                 time.sleep(0.03)                           # no screen grab to pace this path
-                return self._shown[1], w, h
+                return self._shown[1], w * n, self.cap.SCREEN_H
         idle = self.opt["zoom_idle_seconds"]
         if idle and rested > idle:
             out = self.zoomed(capturer, cursor, n, w, h)
             if out is not None:
                 return out
-        return self.original(capturer, device_count)
+        return self.original(capturer, device_count) if n == 1 else self.column(capturer, cursor, n, w, h)
+
+    def _row(self, buf, n: int) -> bytes:
+        return stack_to_row(buf, n, self.cap.SCREEN_W, self.cap.SCREEN_H)
+
+    def column(self, capturer, cursor, n: int, w: int, h: int):
+        m = capturer._monitor
+        size = int(m["width"]), int(m["height"])
+        x, y = cursor[0] - int(m["left"]), cursor[1] - int(m["top"])
+        inside = 0 <= x < size[0] and 0 <= y < size[1]
+        bw, bh = cover(size, w, h)
+        left, top = self._at or ((size[0] - bw) // 2, (size[1] - bh) // 2)
+        left, top = (follow(left, x, bw, size[0]), follow(top, y, bh, size[1])) if inside else (min(left, size[0] - bw), min(top, size[1] - bh))
+        self._at = left, top
+        buf = self._grab(capturer, (left, top, left + bw, top + bh), w, h, Image.BILINEAR)
+        if inside:
+            self.cap.draw_inverted_crosshair(buf, w, h, (x - left) * w // bw, (y - top) * h // bh)
+        return self._row(buf, n), w * n, self.cap.SCREEN_H
+
+    def _grab(self, capturer, box, w: int, h: int, how):
+        m = capturer._monitor
+        shot = capturer._sct.grab({"left": int(m["left"]) + box[0], "top": int(m["top"]) + box[1], "width": box[2] - box[0], "height": box[3] - box[1]})
+        return self.cap._pil_to_rgb565_bytes(Image.frombytes("RGB", (shot.width, shot.height), shot.rgb).resize((w, h), how))
 
     def zoomed(self, capturer, cursor, n: int, w: int, h: int):
         m = capturer._monitor
@@ -341,13 +383,11 @@ class Views:
         if not (0 <= x < size[0] and 0 <= y < size[1]):
             return None
         zw = self.opt["zoom_width"]
-        box = zoom_box((x, y), size, (zw * n, zw * h // self.cap.SCREEN_W))
+        box = zoom_box((x, y), size, (zw, zw * h // w))
         bw, bh = box[2] - box[0], box[3] - box[1]
-        shot = capturer._sct.grab({"left": int(m["left"]) + box[0], "top": int(m["top"]) + box[1], "width": bw, "height": bh})
-        img = Image.frombytes("RGB", (shot.width, shot.height), shot.rgb).resize((w, h), Image.LANCZOS)
-        buf = self.cap._pil_to_rgb565_bytes(img)
+        buf = self._grab(capturer, box, w, h, Image.LANCZOS)
         mark_cursor(self.cap, buf, w, h, (x - box[0]) * w // bw, (y - box[1]) * h // bh)
-        return bytes(buf), w, h
+        return self._row(buf, n), w * n, self.cap.SCREEN_H
 
 
 def install(cap=None, cfg=None) -> Views:
